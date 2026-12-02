@@ -22,7 +22,6 @@ if not st.session_state.get("logged_in", False) and not st.session_state.get("pa
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHIVE_FILE = os.path.join(BASE_DIR, "may_tinh_archive.json")
-LOGO_PATH = os.path.join(BASE_DIR, "logo.png")
 TABLE_NAME = "wanchi_may_tinh"
 
 # ==========================================
@@ -552,14 +551,30 @@ def export_job_to_png(job: dict) -> bytes:
     gap = 36
     half_w = (width - 2 * margin - gap) // 2  # 742 px mỗi bảng
 
-    # Cột trong mỗi bảng: STT | Nội dung | Số tiền | Cộng dồn
-    col_widths = [50, 376, 156, 160]  # Tổng = 742
-    aligns = ["center", "left", "right", "right"]
-    headers = ["STT", "Nội dung", "Số tiền", "Cộng dồn"]
-
-    # Khởi tạo ImageDraw tạm để đo chiều cao chính xác
+    # Khởi tạo ImageDraw tạm để đo chiều cao & độ rộng cột số tiền chính xác
     tmp_img = Image.new("RGB", (width, 200), "#F8FAFC")
     tmp_draw = ImageDraw.Draw(tmp_img)
+
+    all_rows = rows_cong + rows_tru
+    max_money_w = max(
+        [tmp_draw.textbbox((0, 0), "Số tiền", font=f_th)[2]]
+        + [tmp_draw.textbbox((0, 0), format_vnd(r["so_tien"]), font=f_td_bold)[2] for r in all_rows]
+    )
+    max_cum_w = max(
+        [tmp_draw.textbbox((0, 0), "Cộng dồn", font=f_th)[2]]
+        + [tmp_draw.textbbox((0, 0), format_vnd(r["cong_don"]), font=f_td_bold)[2] for r in all_rows]
+        + [tmp_draw.textbbox((0, 0), f"+ {format_vnd(tong_cong)}", font=f_td_bold)[2]]
+        + [tmp_draw.textbbox((0, 0), f"- {format_vnd(tong_tru)}", font=f_td_bold)[2]]
+    )
+    stt_w = 50
+    money_w = min(max(140, max_money_w + 26), 210)
+    cum_w = min(max(145, max_cum_w + 26), 220)
+    nd_w = half_w - stt_w - money_w - cum_w
+
+    # Cột trong mỗi bảng: STT | Nội dung (co giãn) | Số tiền | Cộng dồn
+    col_widths = [stt_w, nd_w, money_w, cum_w]  # Tổng = half_w (742)
+    aligns = ["center", "left", "right", "right"]
+    headers = ["STT", "Nội dung", "Số tiền", "Cộng dồn"]
 
     def prepare_table_rows(rows_data):
         if not rows_data:
@@ -613,19 +628,9 @@ def export_job_to_png(job: dict) -> bytes:
     # 1. HEADER BAR
     draw.rounded_rectangle([margin, y, width - margin, y + header_h], radius=14, fill="#FFFFFF", outline="#CBD5E1", width=2)
     text_x = margin + 24
-    if os.path.exists(LOGO_PATH):
-        try:
-            logo = Image.open(LOGO_PATH).convert("RGBA")
-            target_h = 68
-            ratio = target_h / logo.height
-            logo = logo.resize((int(logo.width * ratio), target_h), Image.Resampling.LANCZOS)
-            img.paste(logo, (margin + 20, y + (header_h - target_h) // 2), logo)
-            text_x = margin + 20 + logo.width + 20
-        except Exception:
-            pass
 
     draw.text((text_x, y + 20), "BẢNG TÍNH CÔNG VIỆC (CỘNG & TRỪ)", font=f_title, fill="#0F172A")
-    draw.text((text_x, y + 60), "Hệ thống quản lý công việc Tuấn Quang - Wanchi", font=f_sub, fill="#64748B")
+    draw.text((text_x, y + 60), "Hệ thống của Quang", font=f_sub, fill="#64748B")
 
     date_txt = f"Ngày thực hiện: {format_date_vn(norm['ngay'])}"
     exp_txt = f"Xuất lúc: {datetime.now().strftime('%d/%m/%Y %H:%M')}"
@@ -729,7 +734,7 @@ def export_job_to_png(job: dict) -> bytes:
     y += grand_h + 18
 
     # Footer
-    foot_txt = "Tài liệu được xuất tự động từ Module Máy Tính - Hệ Thống Tuấn Quang"
+    foot_txt = "Tài liệu được xuất tự động từ Module Máy Tính - Hệ thống của Quang"
     fb = draw.textbbox((0, 0), foot_txt, font=f_sub)
     draw.text(((width - (fb[2] - fb[0])) // 2, y + 6), foot_txt, font=f_sub, fill="#94A3B8")
 
@@ -759,20 +764,13 @@ def export_job_to_pdf(job: dict) -> bytes:
 
     # Header
     start_x = 10
-    if os.path.exists(LOGO_PATH):
-        try:
-            pdf.image(LOGO_PATH, x=10, y=10, w=28)
-            start_x = 42
-        except Exception:
-            start_x = 10
-
     pdf.set_xy(start_x, 11)
     pdf.set_font(fn, "B", 15)
     pdf.cell(0, 7, text="BẢNG TÍNH CÔNG VIỆC (CỘNG & TRỪ)", new_x="LMARGIN", new_y="NEXT")
     pdf.set_x(start_x)
     pdf.set_font(fn, "", 10)
     pdf.set_text_color(100, 116, 139)
-    pdf.cell(0, 5, text=f"Hệ thống Tuấn Quang - Wanchi   |   Ngày xuất: {datetime.now().strftime('%d/%m/%Y %H:%M')}", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 5, text=f"Hệ thống của Quang   |   Ngày xuất: {datetime.now().strftime('%d/%m/%Y %H:%M')}", new_x="LMARGIN", new_y="NEXT")
     pdf.ln(6)
 
     # Thông tin công việc
@@ -818,7 +816,17 @@ def export_job_to_pdf(job: dict) -> bytes:
         pdf.cell(130, 8, text=f"  {title}", border=0, fill=True)
         pdf.cell(60, 8, text=f"{sign_prefix} {format_vnd(total_val, True)}  ", border=0, fill=True, align="R", new_x="LMARGIN", new_y="NEXT")
 
-        widths = [14, 98, 38, 40]  # Tổng = 190 mm
+        pdf.set_font(fn, "B", 9)
+        max_m_w = max([pdf.get_string_width("Số tiền")] + [pdf.get_string_width(format_vnd(r["so_tien"])) for r in rows_data])
+        max_c_w = max(
+            [pdf.get_string_width("Cộng dồn"), pdf.get_string_width(f"{sign_prefix} {format_vnd(total_val)}")]
+            + [pdf.get_string_width(format_vnd(r["cong_don"])) for r in rows_data]
+        )
+        stt_w = 14
+        money_w = min(max(36, max_m_w + 6), 54)
+        cum_w = min(max(38, max_c_w + 6), 56)
+        nd_w = 190 - stt_w - money_w - cum_w
+        widths = [stt_w, nd_w, money_w, cum_w]  # Tổng = 190 mm
         cols = ["STT", "Nội dung", "Số tiền", "Cộng dồn"]
         aligns = ["C", "L", "R", "R"]
 
@@ -950,6 +958,12 @@ init_calculator_state()
 # ==========================================
 # COMPONENT HIỂN THỊ BÊN CỘNG / BÊN TRỪ
 # ==========================================
+def _calc_content_col_width(rows: list[dict], min_px: int = 95, max_px: int = 240) -> int:
+    """Tính độ rộng cột Nội dung co giãn theo độ dài chữ để luôn đủ chỗ hiển thị Số tiền."""
+    max_len = max((len(str(r.get("noi_dung") or "")) for r in rows), default=8)
+    return min(max(min_px, max_len * 8 + 24), max_px)
+
+
 def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
     """Vẽ khung nhập nhanh + bảng cộng dồn cho Bên Cộng hoặc Bên Trừ."""
     items = st.session_state[state_key]
@@ -1006,6 +1020,7 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
             for r in rows
         ])
         ver = st.session_state.mt_editor_ver
+        nd_col_w = _calc_content_col_width(rows, min_px=95, max_px=240)
         edited_df = st.data_editor(
             df_side,
             hide_index=True,
@@ -1013,11 +1028,11 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
             key=f"editor_{side_key}_{ver}",
             disabled=["STT", "Cộng dồn"],
             column_config={
-                "Xóa": st.column_config.CheckboxColumn("Xóa", width="small"),
-                "STT": st.column_config.NumberColumn("STT", width="small"),
-                "Nội dung": st.column_config.TextColumn("Nội dung", width="large"),
-                "Số tiền": st.column_config.NumberColumn("Số tiền", min_value=0.0, format="%,.0f", width="small"),
-                "Cộng dồn": st.column_config.TextColumn("Cộng dồn", width="small"),
+                "Xóa": st.column_config.CheckboxColumn("Xóa", width=46),
+                "STT": st.column_config.NumberColumn("STT", width=46),
+                "Nội dung": st.column_config.TextColumn("Nội dung", width=nd_col_w),
+                "Số tiền": st.column_config.NumberColumn("Số tiền", min_value=0.0, format="%,.0f", width=None),
+                "Cộng dồn": st.column_config.TextColumn("Cộng dồn", width=None),
             },
         )
 
@@ -1393,6 +1408,12 @@ with tab_archive:
                         ]),
                         width="stretch",
                         hide_index=True,
+                        column_config={
+                            "STT": st.column_config.NumberColumn("STT", width=48),
+                            "Nội dung": st.column_config.TextColumn("Nội dung", width=_calc_content_col_width(r_c, min_px=100, max_px=270)),
+                            "Số tiền": st.column_config.TextColumn("Số tiền", width=None),
+                            "Cộng dồn": st.column_config.TextColumn("Cộng dồn", width=None),
+                        },
                     )
                 else:
                     st.caption("Không có mục Cộng.")
@@ -1412,6 +1433,12 @@ with tab_archive:
                         ]),
                         width="stretch",
                         hide_index=True,
+                        column_config={
+                            "STT": st.column_config.NumberColumn("STT", width=48),
+                            "Nội dung": st.column_config.TextColumn("Nội dung", width=_calc_content_col_width(r_t, min_px=100, max_px=270)),
+                            "Số tiền": st.column_config.TextColumn("Số tiền", width=None),
+                            "Cộng dồn": st.column_config.TextColumn("Cộng dồn", width=None),
+                        },
                     )
                 else:
                     st.caption("Không có mục Trừ.")
