@@ -552,10 +552,10 @@ def export_job_to_png(job: dict) -> bytes:
     gap = 36
     half_w = (width - 2 * margin - gap) // 2  # 742 px mỗi bảng
 
-    # Cột trong mỗi bảng: STT | Nội dung | Số tiền | Ghi chú | Cộng dồn
-    col_widths = [46, 214, 146, 186, 150]  # Tổng = 742
-    aligns = ["center", "left", "right", "left", "right"]
-    headers = ["STT", "Nội dung", "Số tiền", "Ghi chú", "Cộng dồn"]
+    # Cột trong mỗi bảng: STT | Nội dung | Số tiền | Cộng dồn
+    col_widths = [50, 376, 156, 160]  # Tổng = 742
+    aligns = ["center", "left", "right", "right"]
+    headers = ["STT", "Nội dung", "Số tiền", "Cộng dồn"]
 
     # Khởi tạo ImageDraw tạm để đo chiều cao chính xác
     tmp_img = Image.new("RGB", (width, 200), "#F8FAFC")
@@ -563,17 +563,16 @@ def export_job_to_png(job: dict) -> bytes:
 
     def prepare_table_rows(rows_data):
         if not rows_data:
-            return [{"vals": ["-", "Chưa có khoản nào", "0", "-", "0"], "h": 44, "empty": True}]
+            return [{"vals": ["-", "Chưa có khoản nào", "0", "0"], "h": 44, "empty": True}]
         out = []
         for r in rows_data:
             vals = [
                 str(r["stt"]),
                 r["noi_dung"] or "-",
                 format_vnd(r["so_tien"]),
-                r["ghi_chu"] or "-",
                 format_vnd(r["cong_don"]),
             ]
-            fonts = [f_td, f_td, f_td_bold, f_td, f_td_bold]
+            fonts = [f_td, f_td, f_td_bold, f_td_bold]
             h = _measure_row_height(tmp_draw, vals, fonts, col_widths, aligns)
             out.append({"vals": vals, "h": h, "empty": False})
         return out
@@ -694,17 +693,16 @@ def export_job_to_png(job: dict) -> bytes:
             rh = row["h"]
             row_bg = "#FFFFFF" if r_idx % 2 == 0 else "#F8FAFC"
             cx = start_x
-            row_fonts = [f_td, f_td, f_td_bold, f_td, f_td_bold]
+            row_fonts = [f_td, f_td, f_td_bold, f_td_bold]
             for c_idx, (val, cw, al, fn) in enumerate(zip(row["vals"], col_widths, aligns, row_fonts)):
                 draw.rectangle([cx, cur_y, cx + cw, cur_y + rh], fill=row_bg, outline="#CBD5E1", width=1)
-                txt_color = "#94A3B8" if row["empty"] else ("#15803D" if (c_idx in (2, 4) and sign_prefix == "+") else ("#B91C1C" if (c_idx in (2, 4) and sign_prefix == "-") else "#0F172A"))
+                txt_color = "#94A3B8" if row["empty"] else ("#15803D" if (c_idx in (2, 3) and sign_prefix == "+") else ("#B91C1C" if (c_idx in (2, 3) and sign_prefix == "-") else "#0F172A"))
                 _draw_aligned_text(draw, (cx, cur_y, cx + cw, cur_y + rh), val, fn, txt_color, align=al)
                 cx += cw
             cur_y += rh
 
         # Dòng tổng ở cuối bảng
-        lbl_w = sum(col_widths[:4])
-        val_w = col_widths[4]
+        lbl_w = sum(col_widths[:3])
         draw.rectangle([start_x, cur_y, start_x + lbl_w, cur_y + tfoot_h], fill=total_bg, outline="#CBD5E1", width=1)
         draw.rectangle([start_x + lbl_w, cur_y, start_x + half_w, cur_y + tfoot_h], fill=total_bg, outline="#CBD5E1", width=1)
         lbl_foot = "TỔNG CỘNG (+):" if sign_prefix == "+" else "TỔNG TRỪ (-):"
@@ -820,9 +818,9 @@ def export_job_to_pdf(job: dict) -> bytes:
         pdf.cell(130, 8, text=f"  {title}", border=0, fill=True)
         pdf.cell(60, 8, text=f"{sign_prefix} {format_vnd(total_val, True)}  ", border=0, fill=True, align="R", new_x="LMARGIN", new_y="NEXT")
 
-        widths = [12, 60, 34, 48, 36]  # Tổng = 190 mm
-        cols = ["STT", "Nội dung", "Số tiền", "Ghi chú", "Cộng dồn"]
-        aligns = ["C", "L", "R", "L", "R"]
+        widths = [14, 98, 38, 40]  # Tổng = 190 mm
+        cols = ["STT", "Nội dung", "Số tiền", "Cộng dồn"]
+        aligns = ["C", "L", "R", "R"]
 
         def draw_table_header():
             pdf.set_fill_color(226, 232, 240)
@@ -846,7 +844,6 @@ def export_job_to_pdf(job: dict) -> bytes:
                     str(r["stt"]),
                     r["noi_dung"] or "-",
                     format_vnd(r["so_tien"]),
-                    r["ghi_chu"] or "-",
                     format_vnd(r["cong_don"]),
                 ]
                 pdf.set_font(fn, "", 9)
@@ -868,7 +865,7 @@ def export_job_to_pdf(job: dict) -> bytes:
                     pdf.set_draw_color(203, 213, 225)
                     pdf.rect(rx, ry, cw, row_h, style="DF")
                     pdf.set_xy(rx + 1, ry + 1)
-                    if c_i in (2, 4):
+                    if c_i in (2, 3):
                         pdf.set_font(fn, "B", 9)
                         pdf.set_text_color(*foot_fg)
                     else:
@@ -883,8 +880,8 @@ def export_job_to_pdf(job: dict) -> bytes:
         pdf.set_text_color(*foot_fg)
         pdf.set_font(fn, "B", 9.5)
         lbl_foot = "TỔNG CỘNG (+):  " if sign_prefix == "+" else "TỔNG TRỪ (-):  "
-        pdf.cell(sum(widths[:4]), 8, text=lbl_foot, border=1, fill=True, align="R")
-        pdf.cell(widths[4], 8, text=f"{sign_prefix} {format_vnd(total_val)}", border=1, fill=True, align="R", new_x="LMARGIN", new_y="NEXT")
+        pdf.cell(sum(widths[:3]), 8, text=lbl_foot, border=1, fill=True, align="R")
+        pdf.cell(widths[3], 8, text=f"{sign_prefix} {format_vnd(total_val)}", border=1, fill=True, align="R", new_x="LMARGIN", new_y="NEXT")
         pdf.ln(5)
 
     render_pdf_table("BÊN CỘNG (+)", rows_cong, tong_cong, (22, 163, 74), (220, 252, 231), (21, 128, 61), "+")
@@ -967,9 +964,9 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
         unsafe_allow_html=True,
     )
 
-    # Khung nhập nhanh: nhập số tiền, nội dung, ghi chú -> bấm Enter là tự cộng dồn
+    # Khung nhập nhanh: nhập số tiền, nội dung -> bấm Enter là tự cộng dồn
     with st.form(key=f"quick_add_{side_key}", clear_on_submit=True):
-        c1, c2 = st.columns([1.15, 1.35])
+        c1, c2 = st.columns([1.15, 1.85])
         raw_money = c1.text_input(
             f"Số tiền ({sign})",
             placeholder="VD: 500000 hoặc 150000*2",
@@ -978,9 +975,7 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
             "Nội dung",
             placeholder="VD: Khách chuyển / Chi vật tư...",
         )
-        c3, c4 = st.columns([1.5, 1])
-        ghi_chu = c3.text_input("Ghi chú", placeholder="Ghi chú thêm (tùy chọn)...")
-        submitted = c4.form_submit_button(
+        submitted = st.form_submit_button(
             f"{'➕ Thêm vào Cộng' if is_plus else '➖ Thêm vào Trừ'}",
             type="primary" if is_plus else "secondary",
             width="stretch",
@@ -994,7 +989,6 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
             st.session_state[state_key].append({
                 "noi_dung": noi_dung.strip(),
                 "so_tien": parsed_val,
-                "ghi_chu": ghi_chu.strip(),
             })
             st.session_state.mt_editor_ver += 1
             st.rerun()
@@ -1007,7 +1001,6 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
                 "STT": r["stt"],
                 "Nội dung": r["noi_dung"],
                 "Số tiền": float(r["so_tien"]),
-                "Ghi chú": r["ghi_chu"],
                 "Cộng dồn": format_vnd(r["cong_don"]),
             }
             for r in rows
@@ -1022,29 +1015,26 @@ def render_side_panel(side_key: str, state_key: str, title: str, is_plus: bool):
             column_config={
                 "Xóa": st.column_config.CheckboxColumn("Xóa", width="small"),
                 "STT": st.column_config.NumberColumn("STT", width="small"),
-                "Nội dung": st.column_config.TextColumn("Nội dung", width="medium"),
+                "Nội dung": st.column_config.TextColumn("Nội dung", width="large"),
                 "Số tiền": st.column_config.NumberColumn("Số tiền", min_value=0.0, format="%,.0f", width="small"),
-                "Ghi chú": st.column_config.TextColumn("Ghi chú", width="medium"),
                 "Cộng dồn": st.column_config.TextColumn("Cộng dồn", width="small"),
             },
         )
 
-        # Kiểm tra nếu người dùng sửa trực tiếp ô Nội dung / Số tiền / Ghi chú -> cập nhật ngay cột Cộng dồn
+        # Kiểm tra nếu người dùng sửa trực tiếp ô Nội dung / Số tiền -> cập nhật ngay cột Cộng dồn
         new_items = []
         changed = False
         for idx, erow in edited_df.iterrows():
             nd = "" if pd.isna(erow["Nội dung"]) else str(erow["Nội dung"]).strip()
-            gc = "" if pd.isna(erow["Ghi chú"]) else str(erow["Ghi chú"]).strip()
             try:
                 st_val = float(erow["Số tiền"]) if pd.notnull(erow["Số tiền"]) else 0.0
             except Exception:
                 st_val = 0.0
-            new_items.append({"noi_dung": nd, "so_tien": st_val, "ghi_chu": gc})
+            new_items.append({"noi_dung": nd, "so_tien": st_val})
 
             orig = items[idx]
             if (
                 nd != str(orig.get("noi_dung") or "").strip()
-                or gc != str(orig.get("ghi_chu") or "").strip()
                 or abs(st_val - float(orig.get("so_tien") or 0)) > 1e-6
             ):
                 changed = True
@@ -1168,7 +1158,7 @@ with tab_calc:
             st.rerun()
 
     # Thông tin công việc
-    info_c1, info_c2, info_c3 = st.columns([2.2, 1.1, 2.0])
+    info_c1, info_c2 = st.columns([2.6, 1.2])
     st.session_state.mt_ten_cong_viec = info_c1.text_input(
         "Tên công việc (*)",
         value=st.session_state.mt_ten_cong_viec,
@@ -1179,11 +1169,7 @@ with tab_calc:
         value=st.session_state.mt_ngay,
         format="DD/MM/YYYY",
     )
-    st.session_state.mt_ghi_chu_chung = info_c3.text_input(
-        "Ghi chú chung (tùy chọn)",
-        value=st.session_state.mt_ghi_chu_chung,
-        placeholder="VD: Khách hàng, người phụ trách...",
-    )
+    st.session_state.mt_ghi_chu_chung = ""
 
     # Thẻ tổng hợp KPI ở trên cùng
     _, tong_cong = compute_running_rows(st.session_state.mt_cong)
@@ -1298,7 +1284,7 @@ with tab_archive:
     else:
         # Thanh tìm kiếm & lọc
         f1, f2, f3 = st.columns([2.2, 1.2, 1.2])
-        kw = f1.text_input("🔍 Tìm kiếm công việc / nội dung / ghi chú:", placeholder="Nhập từ khóa...")
+        kw = f1.text_input("🔍 Tìm kiếm công việc / nội dung:", placeholder="Nhập từ khóa...")
         all_months = sorted({j["ngay"][:7] for j in archived_jobs if len(j["ngay"]) >= 7}, reverse=True)
         month_filter = f2.selectbox("📅 Lọc theo tháng:", ["Tất cả"] + all_months)
         sort_opt = f3.selectbox("↕️ Sắp xếp:", ["Mới nhất trước", "Cũ nhất trước", "Tổng kết cao → thấp"])
@@ -1346,7 +1332,6 @@ with tab_archive:
                     "Mục Trừ": len(j["items_tru"]),
                     "Tổng Trừ (-)": format_vnd(j["tong_tru"], True),
                     "Tổng Kết": format_vnd(j["tong_ket"], True),
-                    "Ghi chú": j["ghi_chu_chung"],
                     "Cập nhật": j["updated_at"],
                 }
                 for j in filtered
@@ -1402,7 +1387,6 @@ with tab_archive:
                                 "STT": r["stt"],
                                 "Nội dung": r["noi_dung"],
                                 "Số tiền": format_vnd(r["so_tien"]),
-                                "Ghi chú": r["ghi_chu"],
                                 "Cộng dồn": format_vnd(r["cong_don"]),
                             }
                             for r in r_c
@@ -1422,7 +1406,6 @@ with tab_archive:
                                 "STT": r["stt"],
                                 "Nội dung": r["noi_dung"],
                                 "Số tiền": format_vnd(r["so_tien"]),
-                                "Ghi chú": r["ghi_chu"],
                                 "Cộng dồn": format_vnd(r["cong_don"]),
                             }
                             for r in r_t
