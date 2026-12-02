@@ -629,7 +629,7 @@ def export_job_to_png(job: dict) -> bytes:
     draw.rounded_rectangle([margin, y, width - margin, y + header_h], radius=14, fill="#FFFFFF", outline="#CBD5E1", width=2)
     text_x = margin + 24
 
-    draw.text((text_x, y + 20), "BẢNG TÍNH CÔNG VIỆC (CỘNG & TRỪ)", font=f_title, fill="#0F172A")
+    draw.text((text_x, y + 20), "BẢNG TÍNH CÔNG VIỆC", font=f_title, fill="#0F172A")
     draw.text((text_x, y + 60), "Hệ thống của Quang", font=f_sub, fill="#64748B")
 
     date_txt = f"Ngày thực hiện: {format_date_vn(norm['ngay'])}"
@@ -766,7 +766,7 @@ def export_job_to_pdf(job: dict) -> bytes:
     start_x = 10
     pdf.set_xy(start_x, 11)
     pdf.set_font(fn, "B", 15)
-    pdf.cell(0, 7, text="BẢNG TÍNH CÔNG VIỆC (CỘNG & TRỪ)", new_x="LMARGIN", new_y="NEXT")
+    pdf.cell(0, 7, text="BẢNG TÍNH CÔNG VIỆC", new_x="LMARGIN", new_y="NEXT")
     pdf.set_x(start_x)
     pdf.set_font(fn, "", 10)
     pdf.set_text_color(100, 116, 139)
