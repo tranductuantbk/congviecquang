@@ -1163,6 +1163,10 @@ if not neon_connected:
         st.session_state["mt_neon_table_ready"] = False
         st.rerun()
 
+if st.session_state.get("mt_flash_success"):
+    st.success(st.session_state.mt_flash_success)
+    st.session_state.mt_flash_success = None
+
 if st.session_state.get("mt_switch_to_calc_msg"):
     st.info(st.session_state.mt_switch_to_calc_msg)
     st.session_state.mt_switch_to_calc_msg = None
@@ -1266,7 +1270,7 @@ with tab_calc:
                 ok, msg = save_archived_job(job_payload)
                 if ok:
                     st.session_state.mt_job_id = job_payload["id"]
-                    st.success(f"✅ {msg}")
+                    st.session_state.mt_flash_success = f"✅ {msg}"
                     st.rerun()
                 else:
                     st.error(f"❌ {msg}")
@@ -1287,7 +1291,7 @@ with tab_calc:
                     ok, msg = save_archived_job(new_payload)
                     if ok:
                         st.session_state.mt_job_id = new_payload["id"]
-                        st.success(f"✅ Đã lưu thành bản mới! ({msg})")
+                        st.session_state.mt_flash_success = f"✅ Đã lưu thành bản mới! ({msg})"
                         st.rerun()
                     else:
                         st.error(f"❌ {msg}")
@@ -1404,7 +1408,7 @@ with tab_archive:
                 if ok:
                     if st.session_state.mt_job_id == sel_job["id"]:
                         st.session_state.mt_job_id = None
-                    st.success(f"✅ {msg}")
+                    st.session_state.mt_flash_success = f"✅ {msg}"
                     st.rerun()
                 else:
                     st.error(f"❌ {msg}")
