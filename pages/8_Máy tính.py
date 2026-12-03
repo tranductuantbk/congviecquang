@@ -610,7 +610,6 @@ def export_job_to_png(job: dict) -> bytes:
     tru_body_h = sum(r["h"] for r in prep_tru)
     tables_h = max(cong_body_h, tru_body_h) + sec_hdr_h + th_h + tfoot_h
     grand_h = 98
-    footer_h = 42
 
     total_h = (
         margin
@@ -618,8 +617,7 @@ def export_job_to_png(job: dict) -> bytes:
         + job_banner_h + 20
         + kpi_h + 24
         + tables_h + 24
-        + grand_h + 18
-        + footer_h
+        + grand_h
         + margin
     )
 
@@ -632,8 +630,7 @@ def export_job_to_png(job: dict) -> bytes:
     draw.rounded_rectangle([margin, y, width - margin, y + header_h], radius=14, fill="#FFFFFF", outline="#CBD5E1", width=2)
     text_x = margin + 24
 
-    draw.text((text_x, y + 20), "BẢNG TÍNH CÔNG VIỆC", font=f_title, fill="#0F172A")
-    draw.text((text_x, y + 60), "Hệ thống của Quang", font=f_sub, fill="#64748B")
+    draw.text((text_x, y + 34), "BẢNG TÍNH CÔNG VIỆC", font=f_title, fill="#0F172A")
 
     date_txt = f"Ngày thực hiện: {format_date_vn(norm['ngay'])}"
     exp_txt = f"Xuất lúc: {datetime.now().strftime('%d/%m/%Y %H:%M')}"
@@ -734,12 +731,6 @@ def export_job_to_png(job: dict) -> bytes:
     grand_val_txt = f"TỔNG CÒN LẠI:  {format_vnd(tong_ket, True)}"
     gb = draw.textbbox((0, 0), grand_val_txt, font=f_grand_val)
     draw.text((width - margin - 28 - (gb[2] - gb[0]), y + 32), grand_val_txt, font=f_grand_val, fill=net_fg)
-    y += grand_h + 18
-
-    # Footer
-    foot_txt = "Tài liệu được xuất tự động từ Module Máy Tính - Hệ thống của Quang"
-    fb = draw.textbbox((0, 0), foot_txt, font=f_sub)
-    draw.text(((width - (fb[2] - fb[0])) // 2, y + 6), foot_txt, font=f_sub, fill="#94A3B8")
 
     buf = io.BytesIO()
     img.save(buf, format="PNG", optimize=True)
