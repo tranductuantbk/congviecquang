@@ -2,6 +2,7 @@ import ast
 import io
 import json
 import os
+import time
 import uuid
 from datetime import date, datetime
 
@@ -21,7 +22,6 @@ if not st.session_state.get("logged_in", False) and not st.session_state.get("pa
     st.stop()
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ARCHIVE_FILE = os.path.join(BASE_DIR, "may_tinh_archive.json")
 TABLE_NAME = "wanchi_may_tinh"
 
 # ==========================================
@@ -229,23 +229,44 @@ def compute_running_rows(items: list[dict]) -> tuple[list[dict], float]:
 
 
 # ==========================================
-# TẦNG LƯU TRỮ DỮ LIỆU (NEON CLOUD + LOCAL JSON)
+# TẦNG LƯU TRỮ DỮ LIỆU TRỰC TUYẾN (NEON CLOUD)
 # ==========================================
-def get_neon_connection():
-    """Thử kết nối Neon PostgreSQL nếu có cấu hình và mạng."""
+def _resolve_connection_name() -> str:
+    """Xác định tên kết nối Neon trong secrets.toml (ưu tiên 'postgresql')."""
     try:
-        conn = st.connection("neon", type="sql")
-        with conn.session as session:
-            session.execute(text("SELECT 1"))
-        return conn
+        conns = st.secrets.get("connections", {})
+        if "postgresql" in conns:
+            return "postgresql"
+        if "neon" in conns:
+            return "neon"
     except Exception:
-        return None
+        pass
+    return "postgresql"
 
 
-def ensure_neon_table(conn) -> bool:
+def get_neon_connection(max_retries: int = 3, delay: float = 1.5):
+    """Kết nối trực tuyến tới Neon PostgreSQL (có thử lại khi DB mới khởi động)."""
+    conn_name = _resolve_connection_name()
+    last_err = None
+    for attempt in range(max_retries):
+        try:
+            conn = st.connection(conn_name, type="sql")
+            with conn.session as session:
+                session.execute(text("SELECT 1"))
+            return conn, None
+        except Exception as exc:
+            last_err = exc
+            if attempt < max_retries - 1:
+                time.sleep(delay)
+    return None, str(last_err) if last_err else "Không thể kết nối tới Neon"
+
+
+def ensure_neon_table(conn) -> tuple[bool, str | None]:
     """Đảm bảo bảng lưu trữ công việc đã tồn tại trên Neon."""
     if conn is None:
-        return False
+        return False, "Chưa có kết nối Neon"
+    if st.session_state.get("mt_neon_table_ready", False):
+        return True, None
     try:
         with conn.session as session:
             session.execute(text(f"""
@@ -263,32 +284,15 @@ def ensure_neon_table(conn) -> bool:
                 )
             """))
             session.commit()
-        return True
-    except Exception:
-        return False
-
-
-def _read_local_archive() -> list[dict]:
-    if not os.path.exists(ARCHIVE_FILE):
-        return []
-    try:
-        with open(ARCHIVE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:
-        return []
-
-
-def _write_local_archive(jobs: list[dict]) -> None:
-    try:
-        with open(ARCHIVE_FILE, "w", encoding="utf-8") as f:
-            json.dump(jobs, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+        st.session_state["mt_neon_table_ready"] = True
+        return True, None
+    except Exception as exc:
+        st.session_state["mt_neon_table_ready"] = False
+        return False, str(exc)
 
 
 def _normalize_job(raw: dict) -> dict:
-    """Chuẩn hóa dữ liệu công việc đọc từ DB hoặc JSON."""
+    """Chuẩn hóa dữ liệu công việc đọc từ Neon."""
     items_cong = raw.get("items_cong", [])
     if isinstance(items_cong, str):
         try:
@@ -319,105 +323,104 @@ def _normalize_job(raw: dict) -> dict:
     }
 
 
-def load_archived_jobs() -> tuple[list[dict], str]:
-    """Tải danh sách công việc đã lưu (ưu tiên Neon nếu kết nối được)."""
-    conn = get_neon_connection()
-    if conn is not None and ensure_neon_table(conn):
-        try:
-            df = conn.query(
-                f"SELECT id, ten_cong_viec, ngay, ghi_chu_chung, items_cong, items_tru, "
-                f"tong_cong, tong_tru, tong_ket, updated_at FROM public.{TABLE_NAME} "
-                f"ORDER BY ngay DESC, updated_at DESC",
-                ttl=0,
-            )
-            jobs = [_normalize_job(row.to_dict()) for _, row in df.iterrows()]
-            _write_local_archive(jobs)
-            return jobs, "Cloud (Neon)"
-        except Exception:
-            pass
+def load_archived_jobs() -> tuple[list[dict], bool, str]:
+    """Tải danh sách công việc đã lưu trực tiếp từ Neon PostgreSQL."""
+    conn, conn_err = get_neon_connection()
+    if conn is None:
+        return [], False, f"Mất kết nối Neon: {conn_err}"
 
-    jobs = [_normalize_job(j) for j in _read_local_archive()]
-    jobs.sort(key=lambda x: (x["ngay"], x["updated_at"]), reverse=True)
-    return jobs, "Offline (Lưu cục bộ)"
+    ok_tbl, tbl_err = ensure_neon_table(conn)
+    if not ok_tbl:
+        return [], False, f"Lỗi khởi tạo bảng trên Neon: {tbl_err}"
+
+    try:
+        df = conn.query(
+            f"SELECT id, ten_cong_viec, ngay, ghi_chu_chung, items_cong, items_tru, "
+            f"tong_cong, tong_tru, tong_ket, updated_at FROM public.{TABLE_NAME} "
+            f"ORDER BY ngay DESC, updated_at DESC",
+            ttl=0,
+        )
+        jobs = [_normalize_job(row.to_dict()) for _, row in df.iterrows()]
+        return jobs, True, "Online • Cloud (Neon)"
+    except Exception as exc:
+        st.session_state["mt_neon_table_ready"] = False
+        return [], False, f"Lỗi đọc dữ liệu từ Neon: {exc}"
 
 
 def save_archived_job(job: dict) -> tuple[bool, str]:
-    """Lưu hoặc cập nhật 1 công việc vào Lưu trữ."""
+    """Lưu hoặc cập nhật 1 công việc trực tuyến lên Neon PostgreSQL."""
     norm = _normalize_job(job)
     norm["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    # Luôn cập nhật bản cục bộ
-    local_jobs = [_normalize_job(j) for j in _read_local_archive()]
-    local_jobs = [j for j in local_jobs if j["id"] != norm["id"]]
-    local_jobs.insert(0, norm)
-    local_jobs.sort(key=lambda x: (x["ngay"], x["updated_at"]), reverse=True)
-    _write_local_archive(local_jobs)
+    conn, conn_err = get_neon_connection()
+    if conn is None:
+        return False, f"Không thể kết nối tới Neon để lưu: {conn_err}"
 
-    # Đồng bộ lên Neon nếu đang trực tuyến
-    conn = get_neon_connection()
-    if conn is not None and ensure_neon_table(conn):
-        try:
-            with conn.session as session:
-                session.execute(
-                    text(f"""
-                        INSERT INTO public.{TABLE_NAME} (
-                            id, ten_cong_viec, ngay, ghi_chu_chung,
-                            items_cong, items_tru, tong_cong, tong_tru, tong_ket, updated_at
-                        ) VALUES (
-                            :id, :ten_cong_viec, :ngay, :ghi_chu_chung,
-                            :items_cong, :items_tru, :tong_cong, :tong_tru, :tong_ket, :updated_at
-                        )
-                        ON CONFLICT (id) DO UPDATE SET
-                            ten_cong_viec = EXCLUDED.ten_cong_viec,
-                            ngay = EXCLUDED.ngay,
-                            ghi_chu_chung = EXCLUDED.ghi_chu_chung,
-                            items_cong = EXCLUDED.items_cong,
-                            items_tru = EXCLUDED.items_tru,
-                            tong_cong = EXCLUDED.tong_cong,
-                            tong_tru = EXCLUDED.tong_tru,
-                            tong_ket = EXCLUDED.tong_ket,
-                            updated_at = EXCLUDED.updated_at
-                    """),
-                    {
-                        "id": norm["id"],
-                        "ten_cong_viec": norm["ten_cong_viec"],
-                        "ngay": norm["ngay"],
-                        "ghi_chu_chung": norm["ghi_chu_chung"],
-                        "items_cong": json.dumps(norm["items_cong"], ensure_ascii=False),
-                        "items_tru": json.dumps(norm["items_tru"], ensure_ascii=False),
-                        "tong_cong": norm["tong_cong"],
-                        "tong_tru": norm["tong_tru"],
-                        "tong_ket": norm["tong_ket"],
-                        "updated_at": norm["updated_at"],
-                    },
-                )
-                session.commit()
-            return True, "Đã lưu lên Cloud (Neon) và máy cục bộ!"
-        except Exception:
-            pass
+    ok_tbl, tbl_err = ensure_neon_table(conn)
+    if not ok_tbl:
+        return False, f"Không thể khởi tạo bảng trên Neon: {tbl_err}"
 
-    return True, "Đã lưu vào kho cục bộ (Offline)!"
+    try:
+        with conn.session as session:
+            session.execute(
+                text(f"""
+                    INSERT INTO public.{TABLE_NAME} (
+                        id, ten_cong_viec, ngay, ghi_chu_chung,
+                        items_cong, items_tru, tong_cong, tong_tru, tong_ket, updated_at
+                    ) VALUES (
+                        :id, :ten_cong_viec, :ngay, :ghi_chu_chung,
+                        :items_cong, :items_tru, :tong_cong, :tong_tru, :tong_ket, :updated_at
+                    )
+                    ON CONFLICT (id) DO UPDATE SET
+                        ten_cong_viec = EXCLUDED.ten_cong_viec,
+                        ngay = EXCLUDED.ngay,
+                        ghi_chu_chung = EXCLUDED.ghi_chu_chung,
+                        items_cong = EXCLUDED.items_cong,
+                        items_tru = EXCLUDED.items_tru,
+                        tong_cong = EXCLUDED.tong_cong,
+                        tong_tru = EXCLUDED.tong_tru,
+                        tong_ket = EXCLUDED.tong_ket,
+                        updated_at = EXCLUDED.updated_at
+                """),
+                {
+                    "id": norm["id"],
+                    "ten_cong_viec": norm["ten_cong_viec"],
+                    "ngay": norm["ngay"],
+                    "ghi_chu_chung": norm["ghi_chu_chung"],
+                    "items_cong": json.dumps(norm["items_cong"], ensure_ascii=False),
+                    "items_tru": json.dumps(norm["items_tru"], ensure_ascii=False),
+                    "tong_cong": norm["tong_cong"],
+                    "tong_tru": norm["tong_tru"],
+                    "tong_ket": norm["tong_ket"],
+                    "updated_at": norm["updated_at"],
+                },
+            )
+            session.commit()
+        return True, "Đã lưu dữ liệu trực tuyến lên Neon!"
+    except Exception as exc:
+        return False, f"Lỗi khi lưu dữ liệu lên Neon: {exc}"
 
 
 def delete_archived_job(job_id: str) -> tuple[bool, str]:
-    """Xóa 1 công việc khỏi Lưu trữ."""
-    local_jobs = [j for j in _read_local_archive() if str(j.get("id")) != str(job_id)]
-    _write_local_archive(local_jobs)
+    """Xóa 1 công việc khỏi Neon PostgreSQL."""
+    conn, conn_err = get_neon_connection()
+    if conn is None:
+        return False, f"Không thể kết nối tới Neon để xóa: {conn_err}"
 
-    conn = get_neon_connection()
-    if conn is not None and ensure_neon_table(conn):
-        try:
-            with conn.session as session:
-                session.execute(
-                    text(f"DELETE FROM public.{TABLE_NAME} WHERE id = :id"),
-                    {"id": str(job_id)},
-                )
-                session.commit()
-            return True, "Đã xóa công việc trên Cloud và máy cục bộ!"
-        except Exception:
-            pass
+    ok_tbl, tbl_err = ensure_neon_table(conn)
+    if not ok_tbl:
+        return False, f"Không thể kiểm tra bảng trên Neon: {tbl_err}"
 
-    return True, "Đã xóa công việc khỏi kho cục bộ!"
+    try:
+        with conn.session as session:
+            session.execute(
+                text(f"DELETE FROM public.{TABLE_NAME} WHERE id = :id"),
+                {"id": str(job_id)},
+            )
+            session.commit()
+        return True, "Đã xóa công việc trên Neon!"
+    except Exception as exc:
+        return False, f"Lỗi khi xóa công việc trên Neon: {exc}"
 
 
 # ==========================================
@@ -1138,17 +1141,27 @@ def render_export_section(job_data: dict, key_prefix: str, default_preview: bool
 # ==========================================
 # TIÊU ĐỀ CHÍNH & TABS
 # ==========================================
-archived_jobs, storage_mode = load_archived_jobs()
+archived_jobs, neon_connected, storage_status = load_archived_jobs()
 
-hdr_left, hdr_right = st.columns([3.2, 1])
+hdr_left, hdr_right = st.columns([3.0, 1.2])
 with hdr_left:
     st.title("🧮 Máy Tính Công Việc (Cộng & Trừ)")
 with hdr_right:
+    badge_color = "#15803d" if neon_connected else "#b91c1c"
+    badge_icon = "🟢" if neon_connected else "🔴"
+    badge_text = "Online • Cloud (Neon)" if neon_connected else "Mất kết nối Neon"
     st.markdown(
-        f"<div style='text-align:right; padding-top: 18px; font-size:0.88rem; color:#475569;'>"
-        f"Lưu trữ: <b>{storage_mode}</b></div>",
+        f"<div style='text-align:right; padding-top: 18px; font-size:0.88rem; color:{badge_color};'>"
+        f"{badge_icon} Lưu trữ: <b>{badge_text}</b></div>",
         unsafe_allow_html=True,
     )
+
+if not neon_connected:
+    err_c1, err_c2 = st.columns([3.5, 1])
+    err_c1.error(f"🚨 Chưa kết nối được cơ sở dữ liệu Neon ({storage_status}). Không thể tải/lưu dữ liệu trực tuyến lúc này.")
+    if err_c2.button("🔄 Kết nối lại Neon", width="stretch"):
+        st.session_state["mt_neon_table_ready"] = False
+        st.rerun()
 
 if st.session_state.get("mt_switch_to_calc_msg"):
     st.info(st.session_state.mt_switch_to_calc_msg)
@@ -1234,9 +1247,9 @@ with tab_calc:
     act_left, act_right = st.columns([1.15, 1.85], gap="large")
 
     with act_left:
-        st.subheader("💾 Lưu Công Việc")
-        save_label = "💾 Cập nhật vào Lưu trữ" if st.session_state.mt_job_id else "💾 Lưu vào Lưu trữ"
-        if st.button(save_label, type="primary", width="stretch"):
+        st.subheader("💾 Lưu Công Việc (Neon Cloud)")
+        save_label = "💾 Cập nhật lên Neon" if st.session_state.mt_job_id else "💾 Lưu lên Neon"
+        if st.button(save_label, type="primary", width="stretch", disabled=not neon_connected):
             if not st.session_state.mt_ten_cong_viec.strip():
                 st.error("⚠️ Vui lòng nhập **Tên công việc** trước khi lưu!")
             elif not st.session_state.mt_cong and not st.session_state.mt_tru:
@@ -1255,9 +1268,11 @@ with tab_calc:
                     st.session_state.mt_job_id = job_payload["id"]
                     st.success(f"✅ {msg}")
                     st.rerun()
+                else:
+                    st.error(f"❌ {msg}")
 
         if st.session_state.mt_job_id:
-            if st.button("📄 Lưu thành bản mới khác", width="stretch"):
+            if st.button("📄 Lưu thành bản mới trên Neon", width="stretch", disabled=not neon_connected):
                 if not st.session_state.mt_ten_cong_viec.strip():
                     st.error("⚠️ Vui lòng nhập **Tên công việc**.")
                 else:
@@ -1274,6 +1289,8 @@ with tab_calc:
                         st.session_state.mt_job_id = new_payload["id"]
                         st.success(f"✅ Đã lưu thành bản mới! ({msg})")
                         st.rerun()
+                    else:
+                        st.error(f"❌ {msg}")
 
     with act_right:
         st.subheader("📤 Xuất File (Hình Ảnh / PDF)")
@@ -1294,8 +1311,10 @@ with tab_calc:
 with tab_archive:
     st.subheader("🗂️ Danh Sách Công Việc Đã Lưu Trữ")
 
-    if not archived_jobs:
-        st.info("📭 Chưa có công việc nào được lưu trữ. Hãy nhập bảng tính ở tab **Máy tính công việc** và bấm **Lưu vào Lưu trữ**.")
+    if not neon_connected:
+        st.warning("⚠️ Chưa kết nối được tới Neon nên không thể tải danh sách công việc đã lưu.")
+    elif not archived_jobs:
+        st.info("📭 Chưa có công việc nào được lưu trữ trên Neon. Hãy nhập bảng tính ở tab **Máy tính công việc** và bấm **Lưu lên Neon**.")
     else:
         # Thanh tìm kiếm & lọc
         f1, f2, f3 = st.columns([2.2, 1.2, 1.2])
@@ -1377,7 +1396,7 @@ with tab_archive:
             confirm_del = ab3.checkbox("Xác nhận xóa", key=f"chk_del_{sel_job['id']}")
             if ab2.button(
                 "🗑️ Xóa công việc này",
-                disabled=not confirm_del,
+                disabled=not confirm_del or not neon_connected,
                 width="stretch",
                 key=f"btn_del_{sel_job['id']}",
             ):
@@ -1387,6 +1406,8 @@ with tab_archive:
                         st.session_state.mt_job_id = None
                     st.success(f"✅ {msg}")
                     st.rerun()
+                else:
+                    st.error(f"❌ {msg}")
 
             # Chi tiết 2 bảng Cộng & Trừ của công việc đang chọn
             dc1, dc2 = st.columns(2, gap="large")
