@@ -2,6 +2,7 @@ import streamlit as st
 import pandas as pd
 from datetime import datetime
 import os
+import sys
 import io
 import time
 import math
@@ -10,6 +11,11 @@ import unicodedata
 from sqlalchemy import text
 from fpdf import FPDF
 
+# Đảm bảo Python luôn tìm thấy các module ở thư mục gốc (khi file nằm trong pages/)
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if ROOT_DIR not in sys.path:
+    sys.path.insert(0, ROOT_DIR)
+
 st.set_page_config(page_title="Phân Tích Giá Cost & Khả Thi Dự Án", layout="wide")
 
 # --- KHÓA BẢO MẬT TỪ TRANG CHỦ ---
@@ -17,20 +23,95 @@ if not st.session_state.get("logged_in", False):
     st.warning("🔒 Bạn chưa đăng nhập! Vui lòng quay lại Trang Chủ (Home) để gõ mật khẩu.")
     st.stop()
 
-# === KÍCH HOẠT CHẾ ĐỘ SONG SONG ONLINE / OFFLINE ===
-from db_manager import load_data, save_data, append_data, render_connection_sidebar, get_neon_conn
-render_connection_sidebar()
-st.session_state["db_load_success"] = True
-# ===================================================
-
-
-# ==========================================
-# CẤU HÌNH & KẾT NỐI DB
-# ==========================================
+# === KÍCH HOẠT CHẾ ĐỘ SONG SONG ONLINE / OFFLINE (TỰ DỰ PHÒNG NẾU THIẾU db_manager) ===
 try:
+    from db_manager import load_data, save_data, append_data, render_connection_sidebar, get_neon_conn
+    render_connection_sidebar()
+    st.session_state["db_load_success"] = True
+    try:
+        conn = get_neon_conn()
+    except Exception:
+        conn = None
+except ModuleNotFoundError:
+    def get_neon_conn():
+        try:
+            return st.connection("neon", type="sql")
+        except Exception:
+            return None
+
     conn = get_neon_conn()
-except Exception:
-    conn = None  # Chạy Offline an toàn
+
+    def render_connection_sidebar():
+        pass
+
+    @st.cache_data(show_spinner=False, ttl=3600)
+    def _fallback_fetch(table_name):
+        if conn is None:
+            return pd.DataFrame()
+        try:
+            with conn.session as session:
+                exists = session.execute(
+                    text("SELECT EXISTS (SELECT FROM information_schema.tables WHERE table_schema = 'public' AND table_name = :t)"),
+                    {"t": table_name}
+                ).scalar()
+            if not exists:
+                return pd.DataFrame()
+            return conn.query(f'SELECT * FROM "{table_name}"', ttl=0)
+        except Exception:
+            return None
+
+    def load_data(table_name, columns):
+        if conn is None:
+            mem_key = f"_local_tbl_{table_name}"
+            df_mem = st.session_state.get(mem_key, pd.DataFrame(columns=columns))
+            for col in columns:
+                if col not in df_mem.columns:
+                    df_mem[col] = None
+            return df_mem.copy()
+        df = _fallback_fetch(table_name)
+        if df is None or df.empty:
+            return pd.DataFrame(columns=columns)
+        for col in columns:
+            if col not in df.columns:
+                df[col] = None
+        return df
+
+    def save_data(df, table_name):
+        if conn is None:
+            st.session_state[f"_local_tbl_{table_name}"] = df.copy()
+            return
+        try:
+            with conn.session as session:
+                session.execute(text(f'TRUNCATE TABLE "{table_name}"'))
+                session.commit()
+            if not df.empty:
+                df.to_sql(table_name, con=conn.engine, if_exists="append", index=False, method="multi")
+            _fallback_fetch.clear()
+        except Exception:
+            try:
+                df.to_sql(table_name, con=conn.engine, if_exists="replace", index=False, method="multi")
+                _fallback_fetch.clear()
+            except Exception as e:
+                st.error(f"⚠️ Lỗi lưu dữ liệu: {e}")
+
+    def append_data(new_row_dict, table_name, df_current):
+        if conn is None:
+            df_new = pd.concat([df_current, pd.DataFrame([new_row_dict])], ignore_index=True)
+            st.session_state[f"_local_tbl_{table_name}"] = df_new
+            return
+        try:
+            pd.DataFrame([new_row_dict]).to_sql(table_name, con=conn.engine, if_exists="append", index=False)
+            _fallback_fetch.clear()
+        except Exception:
+            try:
+                df_combined = pd.concat([df_current, pd.DataFrame([new_row_dict])], ignore_index=True)
+                df_combined.to_sql(table_name, con=conn.engine, if_exists="replace", index=False, method="multi")
+                _fallback_fetch.clear()
+            except Exception as e2:
+                st.error(f"⚠️ Lỗi thêm dữ liệu: {e2}")
+
+    st.session_state["db_load_success"] = True
+# =======================================================================================
 
 
 def verify_database_connection(conn_obj, max_retries=3, delay=2):
