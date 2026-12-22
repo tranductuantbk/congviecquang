@@ -21,8 +21,10 @@ if not st.session_state.get("logged_in", False):
     st.warning("🔒 Bạn chưa đăng nhập! Vui lòng quay lại Trang Chủ (Home) để gõ mật khẩu.")
     st.stop()
 
-# Màu nền mặc định của cột Hình ảnh khi xuất PDF Báo Giá Công Ty
+# Màu nền & kích thước chuẩn mặc định cho mọi ảnh sản phẩm khi xuất PDF
 PDF_IMG_BG_RGB = (238, 238, 238)  # #EEEEEE
+STANDARD_CANVAS_SIZE = (360, 240) # Khung chuẩn cố định (tỷ lệ 3:2 khớp ô ảnh PDF)
+STANDARD_PADDING = 18             # Lề an toàn xung quanh sản phẩm (px)
 
 # ==========================================
 # CSS ĐỒNG BỘ GIAO DIỆN
@@ -106,7 +108,7 @@ def save_baogia(df):
     fetch_baogia.clear()
 
 # ==========================================
-# TIỆN ÍCH TÍNH GIÁ, ĐỊNH DẠNG & TỰ KHỚP NỀN ẢNH PDF
+# TIỆN ÍCH TÍNH GIÁ, ĐỊNH DẠNG & CHUẨN HÓA ẢNH
 # ==========================================
 def fmt_vnd_dot(val):
     """Định dạng số kiểu Việt Nam dùng dấu chấm: 1.298, 213.807"""
@@ -127,37 +129,39 @@ def process_image_match_pdf_bg(
     target_bg=PDF_IMG_BG_RGB,
     auto_match_bg=True,
     tolerance=28,
-    max_size=(320, 320)
+    canvas_size=STANDARD_CANVAS_SIZE,
+    padding=STANDARD_PADDING
 ):
     """
-    Tự động xử lý nền ảnh sản phẩm khớp với nền xám (#EEEEEE) mặc định khi xuất PDF:
-    - Nếu là ảnh PNG có nền trong suốt: dán trực tiếp lên nền #EEEEEE.
-    - Nếu là ảnh JPG/PNG có nền trắng hoặc nền màu đồng nhất: tự dò nền từ viền ảnh
-      (flood-fill 4 cạnh, không ăn vào chi tiết bên trong sản phẩm), làm mịn viền và
-      thay thế bằng đúng màu nền #EEEEEE của file PDF.
-    Trả về (processed_jpeg_bytes, base64_str).
+    Xử lý ảnh sản phẩm toàn diện:
+    1. Tách & khớp nền sang màu xám mặc định của PDF (#EEEEEE).
+    2. Tự động cắt sát viền thừa quanh sản phẩm (Auto-Crop).
+    3. Phóng to/thu nhỏ sản phẩm về cùng 1 tỷ lệ chuẩn (giữ nguyên tỷ lệ gốc)
+       và đặt chính giữa khung chuẩn 360x240 để mọi ảnh đều bằng nhau, không bị ảnh to ảnh nhỏ.
     """
     try:
         im = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
-        im.thumbnail(max_size, Image.Resampling.LANCZOS)
+        # Giới hạn kích thước xử lý ban đầu để chạy nhanh nhưng vẫn sắc nét
+        im.thumbnail((800, 800), Image.Resampling.LANCZOS)
         w, h = im.size
 
         rgba = np.array(im)
         alpha = rgba[:, :, 3]
 
-        # Kiểm tra xem ảnh đã có sẵn nền trong suốt ở 4 góc hay chưa
         corner_alphas = [alpha[0, 0], alpha[0, w - 1], alpha[h - 1, 0], alpha[h - 1, w - 1]]
         has_transparency = any(a < 240 for a in corner_alphas)
+
+        fg_mask = None
 
         if has_transparency:
             bg_canvas = Image.new("RGBA", (w, h), (*target_bg, 255))
             result = Image.alpha_composite(bg_canvas, im).convert("RGB")
+            fg_mask = alpha > 15
         else:
             im_rgb = im.convert("RGB")
             if auto_match_bg and tolerance > 0:
                 arr = np.array(im_rgb, dtype=np.int16)
 
-                # Lấy màu nền chủ đạo từ 4 góc ảnh
                 corners = np.array([
                     arr[0, 0],
                     arr[0, w - 1],
@@ -166,11 +170,9 @@ def process_image_match_pdf_bg(
                 ], dtype=np.int16)
                 bg_rgb = np.median(corners, axis=0)
 
-                # Độ lệch màu lớn nhất trên 3 kênh R/G/B so với màu nền góc
                 diff = np.max(np.abs(arr - bg_rgb), axis=2)
                 cand = diff <= int(tolerance)
 
-                # Loang từ toàn bộ 4 cạnh viền ngoài để chỉ lấy vùng nền bên ngoài sản phẩm
                 visited = np.zeros((h, w), dtype=np.uint8)
                 q = deque()
 
@@ -204,16 +206,43 @@ def process_image_match_pdf_bg(
                         visited[cy, cx + 1] = 255
                         q.append((cy, cx + 1))
 
-                # Làm mịn nhẹ viền chuyển tiếp giữa sản phẩm và nền #EEEEEE
                 mask_soft = Image.fromarray(visited, mode="L").filter(ImageFilter.GaussianBlur(radius=0.8))
                 bg_canvas = Image.new("RGB", (w, h), target_bg)
                 result = Image.composite(bg_canvas, im_rgb, mask_soft)
+                fg_mask = (visited == 0)
             else:
                 result = im_rgb
 
+        # --- BƯỚC 2: CẮT SÁT VIỀN THỪA QUANH SẢN PHẨM (AUTO-CROP) ---
+        cropped = result
+        if fg_mask is not None:
+            ys, xs = np.where(fg_mask)
+            if len(xs) > 0 and len(ys) > 0:
+                x_min, x_max = int(xs.min()), int(xs.max())
+                y_min, y_max = int(ys.min()), int(ys.max())
+                if (x_max - x_min) >= 8 and (y_max - y_min) >= 8:
+                    cropped = result.crop((x_min, y_min, x_max + 1, y_max + 1))
+
+        # --- BƯỚC 3: CÂN KÍCH THƯỚC VỀ 1 KHUNG CHUẨN DUY NHẤT (360 x 240) ---
+        cw, ch = canvas_size
+        inner_w = max(10, cw - 2 * padding)
+        inner_h = max(10, ch - 2 * padding)
+
+        prod_w, prod_h = cropped.size
+        scale = min(inner_w / prod_w, inner_h / prod_h)
+        new_w = max(1, int(round(prod_w * scale)))
+        new_h = max(1, int(round(prod_h * scale)))
+
+        resized_prod = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+        # Đặt sản phẩm chính giữa khung chuẩn nền #EEEEEE
+        final_canvas = Image.new("RGB", (cw, ch), target_bg)
+        paste_x = (cw - new_w) // 2
+        paste_y = (ch - new_h) // 2
+        final_canvas.paste(resized_prod, (paste_x, paste_y))
+
         buf = io.BytesIO()
-        # subsampling=0 & quality=95 giúp giữ chính xác tuyệt đối mã màu nền #EEEEEE khi xuất PDF
-        result.save(buf, format="JPEG", quality=95, subsampling=0, optimize=True)
+        final_canvas.save(buf, format="JPEG", quality=95, subsampling=0, optimize=True)
         out_bytes = buf.getvalue()
         return out_bytes, base64.b64encode(out_bytes).decode("utf-8")
     except Exception:
@@ -433,7 +462,7 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
 
             y0 = pdf.get_y()
 
-            # Nền mặc định cột Hình ảnh: #EEEEEE (khớp 100% với nền ảnh đã xử lý)
+            # Nền mặc định cột Hình ảnh: #EEEEEE
             pdf.set_fill_color(*PDF_IMG_BG_RGB)
             pdf.rect(x0, y0, col_w[0], row_h, style="F")
 
@@ -449,8 +478,8 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
                     img_raw = base64.b64decode(b64_img)
                     im_obj = Image.open(io.BytesIO(img_raw))
                     iw, ih = im_obj.size
-                    max_w_mm = col_w[0] - 8
-                    max_h_mm = row_h - 6.5
+                    max_w_mm = col_w[0] - 6
+                    max_h_mm = row_h - 6.2
                     ratio = min(max_w_mm / iw, max_h_mm / ih)
                     draw_w = iw * ratio
                     draw_h = ih * ratio
@@ -461,7 +490,7 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
                     temp_files.append(tf.name)
 
                     img_x = x0 + (col_w[0] - draw_w) / 2
-                    img_y = y0 + 1.2 + (max_h_mm - draw_h) / 2
+                    img_y = y0 + 1.0 + (max_h_mm - draw_h) / 2
                     pdf.image(tf.name, x=img_x, y=img_y, w=draw_w, h=draw_h)
                 except Exception:
                     pass
@@ -797,7 +826,7 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
                         )
 
 # ==============================================================================
-# TAB 2: THÊM SẢN PHẨM MỚI HOẶC ĐỔI ẢNH (TỰ ĐỘNG KHỚP NỀN PDF #EEEEEE)
+# TAB 2: THÊM SẢN PHẨM MỚI HOẶC ĐỔI ẢNH (TỰ KHỚP NỀN & CÂN KÍCH THƯỚC CHUẨN)
 # ==============================================================================
 elif st.session_state["bg_nav"] == nav_tabs[1]:
     col_add, col_img = st.columns([1.2, 1], gap="medium")
@@ -831,7 +860,7 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
 
             st.write("")
             new_img_file = st.file_uploader("🖼️ Ảnh sản phẩm (JPG / PNG)", type=["jpg", "jpeg", "png"], key="new_sp_img")
-            new_auto_bg = st.checkbox("✨ Tự động sửa nền ảnh khớp nền PDF (#EEEEEE)", value=True, key="new_auto_bg")
+            new_auto_bg = st.checkbox("✨ Tự khớp nền PDF (#EEEEEE) & cân kích thước chuẩn (360×240)", value=True, key="new_auto_bg")
             new_tol = st.slider("Độ nhạy tách nền (kéo nhỏ hơn nếu hộp màu trắng):", 5, 70, 28, key="new_tol", disabled=not new_auto_bg)
 
             new_b64_ready = ""
@@ -842,9 +871,9 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
                     tolerance=new_tol
                 )
                 pv1, pv2 = st.columns(2)
-                pv1.image(new_img_file, width=140, caption="Ảnh gốc tải lên")
+                pv1.image(new_img_file, width=150, caption="Ảnh gốc tải lên")
                 if proc_bytes:
-                    pv2.image(proc_bytes, width=140, caption="Sau khi khớp nền PDF")
+                    pv2.image(proc_bytes, width=150, caption="Chuẩn 360×240 + nền PDF")
 
             if st.button("💾 LƯU SẢN PHẨM MỚI", type="primary", use_container_width=True):
                 if not new_dg.strip():
@@ -870,20 +899,20 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
 
     with col_img:
         with st.container(border=True):
-            st.subheader("🖼️ Thay Ảnh Cho Sản Phẩm Đã Có")
+            st.subheader("🖼️ Thay Ảnh & Chuẩn Hóa Kích Thước")
             if df_bg.empty:
                 st.info("Chưa có sản phẩm nào trong danh sách.")
             else:
                 labels = [f"{r['STT']}. {r['Mã SP']} — {r['Diễn giải']}" for _, r in df_bg.iterrows()]
-                chosen_idx = st.selectbox("Chọn sản phẩm cần đổi / thêm ảnh:", range(len(labels)), format_func=lambda i: labels[i])
+                chosen_idx = st.selectbox("Chọn sản phẩm cần đổi / cân ảnh:", range(len(labels)), format_func=lambda i: labels[i])
 
                 curr_b64 = df_bg.at[chosen_idx, "HinhAnh_B64"]
                 if curr_b64:
-                    st.image(base64.b64decode(curr_b64), width=150, caption="Ảnh hiện tại")
+                    st.image(base64.b64decode(curr_b64), width=160, caption="Ảnh hiện tại")
                 else:
                     st.caption("⚠️ Sản phẩm này chưa có ảnh.")
 
-                rep_auto_bg = st.checkbox("✨ Tự động sửa nền ảnh khớp nền PDF (#EEEEEE)", value=True, key="rep_auto_bg")
+                rep_auto_bg = st.checkbox("✨ Tự khớp nền PDF (#EEEEEE) & cân kích thước chuẩn (360×240)", value=True, key="rep_auto_bg")
                 rep_tol = st.slider("Độ nhạy tách nền (kéo nhỏ hơn nếu hộp màu trắng):", 5, 70, 28, key="rep_tol", disabled=not rep_auto_bg)
 
                 replace_img = st.file_uploader("Tải ảnh mới (JPG / PNG):", type=["jpg", "jpeg", "png"], key="replace_sp_img")
@@ -894,19 +923,19 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
                         tolerance=rep_tol
                     )
                     rp1, rp2 = st.columns(2)
-                    rp1.image(replace_img, width=135, caption="Ảnh gốc")
+                    rp1.image(replace_img, width=140, caption="Ảnh gốc")
                     if rep_bytes:
-                        rp2.image(rep_bytes, width=135, caption="Khớp nền PDF (#EEEEEE)")
+                        rp2.image(rep_bytes, width=140, caption="Chuẩn 360×240 + nền PDF")
 
                     if st.button("✅ Cập nhật ảnh mới cho sản phẩm này", type="primary", use_container_width=True):
                         df_bg.at[chosen_idx, "HinhAnh_B64"] = rep_b64
                         save_baogia(df_bg)
-                        st.success("✅ Đã cập nhật ảnh (đã khớp nền PDF) thành công!")
+                        st.success("✅ Đã cập nhật ảnh (đã cân kích thước & nền chuẩn PDF)!")
                         time.sleep(0.8)
                         st.rerun()
                 elif curr_b64:
                     st.markdown("---")
-                    if st.button("🎨 Khớp lại nền (#EEEEEE) cho ảnh hiện tại", use_container_width=True):
+                    if st.button("🎨 Cân lại kích thước & nền cho ảnh hiện tại", use_container_width=True):
                         _, fixed_b64 = process_image_match_pdf_bg(
                             base64.b64decode(curr_b64),
                             auto_match_bg=True,
@@ -915,9 +944,29 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
                         if fixed_b64:
                             df_bg.at[chosen_idx, "HinhAnh_B64"] = fixed_b64
                             save_baogia(df_bg)
-                            st.success("✅ Đã đồng bộ lại nền ảnh khớp với PDF!")
+                            st.success("✅ Đã cân lại kích thước & nền ảnh khớp chuẩn PDF!")
                             time.sleep(0.8)
                             st.rerun()
+
+                st.markdown("---")
+                if st.button("✨ Chuẩn hóa kích thước & nền cho TẤT CẢ ảnh hiện có", use_container_width=True):
+                    with st.spinner("Đang tự động cắt viền, cân kích thước chuẩn 360×240 và đồng bộ nền #EEEEEE cho toàn bộ sản phẩm..."):
+                        updated_cnt = 0
+                        for i in range(len(df_bg)):
+                            b64_i = str(df_bg.at[i, "HinhAnh_B64"] or "").strip()
+                            if len(b64_i) > 20:
+                                _, new_b64_i = process_image_match_pdf_bg(
+                                    base64.b64decode(b64_i),
+                                    auto_match_bg=True,
+                                    tolerance=25
+                                )
+                                if new_b64_i:
+                                    df_bg.at[i, "HinhAnh_B64"] = new_b64_i
+                                    updated_cnt += 1
+                        save_baogia(df_bg)
+                    st.success(f"✅ Đã chuẩn hóa xong {updated_cnt} ảnh về cùng kích thước chuẩn 360×240!")
+                    time.sleep(1)
+                    st.rerun()
 
 # ==============================================================================
 # TAB 3: NẠP DỮ LIỆU + HÌNH ẢNH TỪ FILE EXCEL GỐC
@@ -925,19 +974,19 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
 elif st.session_state["bg_nav"] == nav_tabs[2]:
     with st.container(border=True):
         st.subheader("📥 Nạp Dữ Liệu & Hình Ảnh Từ File Excel Bảng Báo Giá")
-        st.write("Tải lên file **`CTY - Bang Bao Gia WANCHI 230326 ( có công thức ).xlsx`** — hệ thống sẽ tự lấy Giá Đại Lý (Cột I), tính Giá Công Ty (`= Giá Đại Lý / 0.55`) và trích xuất hình ảnh nhúng.")
+        st.write("Tải lên file **`CTY - Bang Bao Gia WANCHI 230326 ( có công thức ).xlsx`** — hệ thống sẽ tự lấy Giá Đại Lý (Cột I), tính Giá Công Ty (`= Giá Đại Lý / 0.55`) và trích xuất, cân kích thước chuẩn cho toàn bộ hình ảnh nhúng.")
 
-        excel_match_bg = st.checkbox("✨ Tự động khớp nền ảnh Excel sang nền PDF (#EEEEEE)", value=True)
+        excel_match_bg = st.checkbox("✨ Tự khớp nền PDF (#EEEEEE) & cân kích thước chuẩn (360×240)", value=True)
         up_excel = st.file_uploader("Chọn file Excel (.xlsx):", type=["xlsx"])
         if up_excel is not None:
-            with st.spinner("Đang đọc dữ liệu và trích xuất hình ảnh từ Excel..."):
+            with st.spinner("Đang đọc dữ liệu và chuẩn hóa hình ảnh từ Excel..."):
                 df_parsed = parse_excel_baogia(up_excel, sheet_name="Page 1", auto_match_bg=excel_match_bg)
 
             if df_parsed.empty:
                 st.error("⚠️ Không tìm thấy dữ liệu sản phẩm trong file Excel này.")
             else:
                 so_anh = int((df_parsed["HinhAnh_B64"].astype(str).str.len() > 20).sum())
-                st.success(f"🎉 Đã đọc thành công **{len(df_parsed)} sản phẩm** (trích xuất được **{so_anh} hình ảnh**)!")
+                st.success(f"🎉 Đã đọc thành công **{len(df_parsed)} sản phẩm** (trích xuất & chuẩn hóa được **{so_anh} hình ảnh**)!")
 
                 df_prev = df_parsed.copy()
                 df_prev["Ảnh"] = df_prev["HinhAnh_B64"].apply(b64_to_data_uri)
