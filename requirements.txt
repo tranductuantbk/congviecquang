@@ -5,3 +5,5 @@ SQLAlchemy
 fpdf2
 docxtpl
 PyMuPDF
+openpyxl
+Pillow
