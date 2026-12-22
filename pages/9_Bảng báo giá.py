@@ -78,7 +78,7 @@ def load_baogia():
     for col in COLS_BAOGIA:
         if col not in df.columns:
             if col == "Hệ số chia":
-                df[col] = 0.57  # 0.95 * 0.6 (khớp 100% PDF CTY mới nhất)
+                df[col] = 0.55
             elif col == "Hệ số nhân":
                 df[col] = 1.0
             elif col in ("STT", "Giá gốc", "Đơn giá"):
@@ -88,7 +88,7 @@ def load_baogia():
     df = df[COLS_BAOGIA].copy()
     df["STT"] = pd.to_numeric(df["STT"], errors="coerce").fillna(0).astype(int)
     df["Giá gốc"] = pd.to_numeric(df["Giá gốc"], errors="coerce").fillna(0.0)
-    df["Hệ số chia"] = pd.to_numeric(df["Hệ số chia"], errors="coerce").fillna(0.57)
+    df["Hệ số chia"] = pd.to_numeric(df["Hệ số chia"], errors="coerce").fillna(0.55)
     df["Hệ số nhân"] = pd.to_numeric(df["Hệ số nhân"], errors="coerce").fillna(1.0)
     df["Đơn giá"] = pd.to_numeric(df["Đơn giá"], errors="coerce").fillna(0.0)
     df["HinhAnh_B64"] = df["HinhAnh_B64"].fillna("")
@@ -104,33 +104,21 @@ def save_baogia(df):
 # TIỆN ÍCH TÍNH GIÁ, ĐỊNH DẠNG & XỬ LÝ ẢNH
 # ==========================================
 def fmt_vnd_dot(val):
-    """Định dạng số kiểu Việt Nam dùng dấu chấm giống file PDF mẫu: 1.298, 213.807"""
+    """Định dạng số kiểu Việt Nam dùng dấu chấm: 1.298, 213.807"""
     try:
         return f"{round(float(val)):,.0f}".replace(",", ".")
     except Exception:
         return "0"
 
-def calc_cty_price(gia_dai_ly, mode="cty_pdf", hs_chia=0.57, hs_nhan=1.0):
-    """
-    - cty_pdf: Giá Đại Lý / 0.95 / 0.6 (= Giá Đại Lý / 0.57) -> khớp 100% file CTY PDF
-    - excel_x2: (Giá Đại Lý / 0.95) * 2 -> khớp file Excel công thức cũ
-    - custom: (Giá Đại Lý / hs_chia) * hs_nhan
-    """
+def calc_cty_price(gia_dai_ly):
+    """Công thức chuẩn: Giá Công Ty = Giá Đại Lý / 0.55"""
     try:
-        g = float(gia_dai_ly)
-        if mode == "cty_pdf":
-            return round((g / 0.95) / 0.6)
-        elif mode == "excel_x2":
-            return round((g / 0.95) * 2.0)
-        else:
-            c = float(hs_chia) if float(hs_chia) > 0 else 0.57
-            n = float(hs_nhan) if float(hs_nhan) > 0 else 1.0
-            return round((g / c) * n)
+        return round(float(gia_dai_ly) / 0.55)
     except Exception:
         return 0
 
 def compress_image_to_b64(img_bytes, max_size=(300, 300)):
-    """Nén ảnh sản phẩm sắc nét trên nền xám nhạt #EEEEEE giống cột 1 của mẫu CTY"""
+    """Nén ảnh sản phẩm sắc nét trên nền xám nhạt #EEEEEE giống cột 1 mẫu CTY"""
     try:
         im = Image.open(io.BytesIO(img_bytes))
         if im.mode in ("RGBA", "P"):
@@ -153,7 +141,7 @@ def b64_to_data_uri(b64_str):
         return f"data:image/jpeg;base64,{b64_str}"
     return None
 
-def parse_excel_baogia(uploaded_file, sheet_name="Page 1", price_mode="cty_pdf"):
+def parse_excel_baogia(uploaded_file, sheet_name="Page 1"):
     """Đọc toàn bộ dữ liệu + Giá Đại Lý (Cột I) + hình ảnh nhúng từ Excel"""
     raw_bytes = uploaded_file.getvalue()
     wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True)
@@ -198,7 +186,7 @@ def parse_excel_baogia(uploaded_file, sheet_name="Page 1", price_mode="cty_pdf")
             gia_dl_val = 0.0
 
         if gia_dl_val > 0:
-            don_gia_cty = calc_cty_price(gia_dl_val, mode=price_mode)
+            don_gia_cty = calc_cty_price(gia_dl_val)
         else:
             try:
                 don_gia_cty = round(float(don_gia_f)) if don_gia_f is not None else 0
@@ -212,8 +200,8 @@ def parse_excel_baogia(uploaded_file, sheet_name="Page 1", price_mode="cty_pdf")
             "Kích thước": kt_clean,
             "Lốc": loc_clean,
             "Giá gốc": gia_dl_val,
-            "Hệ số chia": 0.57 if price_mode == "cty_pdf" else 0.95,
-            "Hệ số nhân": 1.0 if price_mode == "cty_pdf" else 2.0,
+            "Hệ số chia": 0.55,
+            "Hệ số nhân": 1.0,
             "Đơn giá": don_gia_cty,
             "HinhAnh_B64": row_images.get(r, "")
         })
@@ -223,19 +211,16 @@ def parse_excel_baogia(uploaded_file, sheet_name="Page 1", price_mode="cty_pdf")
 
 # ==========================================
 # TẠO ẢNH BANNER WANCHI SẮC NÉT (300 DPI)
-# Giống mẫu CTY: Trắng + Logo trái | Dải vát chéo Xám -> Đen phải
 # ==========================================
 def build_cty_banner_image(logo_path="logo.png"):
     w, h = 2300, 290
     img = Image.new("RGB", (w, h), (255, 255, 255))
     draw = ImageDraw.Draw(img)
 
-    # 3 lớp vát chéo Xám sáng -> Xám đậm -> Đen giống file CTY mẫu
     draw.polygon([(620, 0), (w, 0), (w, h), (520, h)], fill=(135, 135, 135))
     draw.polygon([(665, 0), (w, 0), (w, h), (565, h)], fill=(88, 88, 88))
     draw.polygon([(720, 0), (w, 0), (w, h), (620, h)], fill=(22, 22, 22))
 
-    # Dán logo WANCHI vào vùng trắng bên trái
     if os.path.exists(logo_path):
         try:
             logo = Image.open(logo_path).convert("RGBA")
@@ -273,8 +258,7 @@ def load_vn_font(pdf):
     return "Arial"
 
 # ==========================================
-# MẪU 1: XUẤT PDF BẢNG GIÁ CÔNG TY (CÓ ẢNH + BANNER VÁT CHÉO)
-# Khớp CTY - Bang Bao Gia WANCHI 230326.pdf
+# MẪU 1: XUẤT PDF BẢNG GIÁ CÔNG TY
 # ==========================================
 class WanchiCtyPDF(FPDF):
     def __init__(self, date_label="04/2026", banner_path=None):
@@ -282,14 +266,12 @@ class WanchiCtyPDF(FPDF):
         self.date_label = date_label
         self.banner_path = banner_path
         self.font_name = "Arial"
-        # Tổng = 190mm (x=10..200)
         self.col_widths = [44, 68, 32, 24, 22]
 
     def txt(self, s):
         return remove_accents(str(s)) if self.font_name == "Arial" else str(s)
 
     def header(self):
-        # 1. Banner đầu trang (x=7..203, rộng 196mm, cao ~24.7mm)
         if self.banner_path and os.path.exists(self.banner_path):
             self.image(self.banner_path, x=7, y=5, w=196, h=24.7)
             if not os.path.exists("logo.png"):
@@ -298,7 +280,6 @@ class WanchiCtyPDF(FPDF):
                 self.set_text_color(20, 20, 20)
                 self.cell(45, 10, "WANCHI", align="L")
 
-            # Chữ tháng/năm (VD: 04/2026) màu trắng sáng ở góc phải trên nền đen
             if self.date_label:
                 self.set_xy(140, 12.5)
                 self.set_font(self.font_name, "B", 17)
@@ -306,7 +287,6 @@ class WanchiCtyPDF(FPDF):
                 self.cell(55, 10, self.txt(self.date_label), align="R")
                 self.set_text_color(0, 0, 0)
 
-        # 2. Tiêu đề bảng (nền trắng, chữ đen in đậm 9pt giống mẫu gốc)
         y_hdr = 34.5
         h_hdr = 13.5
         x0 = 10
@@ -314,37 +294,30 @@ class WanchiCtyPDF(FPDF):
         self.set_draw_color(210, 210, 210)
         self.set_line_width(0.25)
 
-        # Cột 1: Hình ảnh / Mã SP (2 dòng)
         self.set_font(self.font_name, "B", 9)
         self.set_xy(x0, y_hdr + 2.0)
         self.cell(self.col_widths[0], 4.5, self.txt("Hình ảnh"), align="C")
         self.set_xy(x0, y_hdr + 6.8)
         self.cell(self.col_widths[0], 4.5, self.txt("Mã SP"), align="C")
 
-        # Cột 2: Diễn giải
         self.set_xy(x0 + self.col_widths[0] + 3, y_hdr + 4.3)
         self.cell(self.col_widths[1] - 3, 5, self.txt("Diễn giải"), align="L")
 
-        # Cột 3: Kích thước
         self.set_xy(x0 + self.col_widths[0] + self.col_widths[1], y_hdr + 4.3)
         self.cell(self.col_widths[2], 5, self.txt("Kích thước"), align="C")
 
-        # Cột 4: Đơn giá
         self.set_xy(x0 + self.col_widths[0] + self.col_widths[1] + self.col_widths[2], y_hdr + 4.3)
         self.cell(self.col_widths[3], 5, self.txt("Đơn giá"), align="C")
 
-        # Cột 5: Lốc
         self.set_font(self.font_name, "B", 8.5)
         self.set_xy(x0 + sum(self.col_widths[:4]), y_hdr + 4.3)
         self.cell(self.col_widths[4], 5, self.txt("Lốc"), align="C")
 
-        # Đường kẻ dưới tiêu đề
         self.line(x0, y_hdr + h_hdr, x0 + sum(self.col_widths), y_hdr + h_hdr)
         self.set_y(y_hdr + h_hdr)
 
 def generate_cty_pdf(df_print, date_label="04/2026"):
     temp_files = []
-    # Dùng banner_wanchi.png nếu user tự đặt, nếu không tự vẽ banner sắc nét chuẩn mẫu
     if os.path.exists("banner_wanchi.png"):
         banner_path = "banner_wanchi.png"
     else:
@@ -357,7 +330,7 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
-    row_h = 22.8  # Đúng 10 sản phẩm / trang giống file CTY mẫu
+    row_h = 22.8
     col_w = pdf.col_widths
     x0 = 10
 
@@ -368,16 +341,13 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
 
             y0 = pdf.get_y()
 
-            # Nền xám nhạt (#EEEEEE) cho riêng Cột 1 (giống y hệt mẫu CTY)
             pdf.set_fill_color(238, 238, 238)
             pdf.rect(x0, y0, col_w[0], row_h, style="F")
 
-            # Đường kẻ ngang mảnh ngăn cách dòng (nhẹ nhàng, tinh tế)
             pdf.set_draw_color(225, 225, 225)
             pdf.set_line_width(0.2)
             pdf.line(x0, y0 + row_h, x0 + sum(col_w), y0 + row_h)
 
-            # --- CỘT 1: HÌNH ẢNH + MÃ SP ---
             ma_sp = str(row.get("Mã SP", "") or "").strip()
             b64_img = str(row.get("HinhAnh_B64", "") or "").strip()
 
@@ -403,13 +373,11 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
                 except Exception:
                     pass
 
-            # Mã SP màu xám đậm (89,89,89) in đậm 8pt nằm dưới cùng cột 1
             pdf.set_xy(x0 + 1, y0 + row_h - 4.8)
             pdf.set_font(font_name, "B", 7.8)
             pdf.set_text_color(89, 89, 89)
             pdf.cell(col_w[0] - 2.5, 4.2, pdf.txt(ma_sp), align="R")
 
-            # --- CỘT 2: DIỄN GIẢI (Đen đậm 9pt) ---
             dien_giai = str(row.get("Diễn giải", "") or "").strip()
             pdf.set_font(font_name, "B", 9)
             pdf.set_text_color(0, 0, 0)
@@ -417,7 +385,6 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
             pdf.set_xy(x0 + col_w[0] + 3, dg_y)
             pdf.multi_cell(col_w[1] - 5, 4.8, pdf.txt(dien_giai), align="L")
 
-            # --- CỘT 3: KÍCH THƯỚC ---
             kt = str(row.get("Kích thước", "") or "").strip()
             if kt:
                 kt_disp = kt.replace(" (mm)", "\n(mm)") if "(mm)" in kt.lower() else f"{kt}\n(mm)"
@@ -425,13 +392,11 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
                 pdf.set_xy(x0 + col_w[0] + col_w[1] + 1, y0 + 6.8)
                 pdf.multi_cell(col_w[2] - 2, 4.5, pdf.txt(kt_disp), align="C")
 
-            # --- CỘT 4: ĐƠN GIÁ CÔNG TY (Đen đậm 9pt, dấu chấm) ---
             gia_str = fmt_vnd_dot(row.get("Đơn giá", 0))
             pdf.set_font(font_name, "B", 9)
             pdf.set_xy(x0 + col_w[0] + col_w[1] + col_w[2], y0 + 8.5)
             pdf.cell(col_w[3], 6, pdf.txt(gia_str), align="C")
 
-            # --- CỘT 5: LỐC (Đen thường 8.2pt) ---
             loc_str = str(row.get("Lốc", "") or "").strip()
             pdf.set_font(font_name, "", 8.2)
             pdf.set_xy(x0 + sum(col_w[:4]), y0 + 8.5)
@@ -450,15 +415,13 @@ def generate_cty_pdf(df_print, date_label="04/2026"):
                     pass
 
 # ==========================================
-# MẪU 2: XUẤT PDF BẢNG GIÁ ĐẠI LÝ (4 CỘT, KHÔNG ẢNH, NGÀY ĐỎ)
-# Khớp DAI LY - Bang Bao Gia WANCHI 230326.pdf
+# MẪU 2: XUẤT PDF BẢNG GIÁ ĐẠI LÝ
 # ==========================================
 class WanchiDaiLyPDF(FPDF):
     def __init__(self, date_label="23/03/2026"):
         super().__init__(orientation="P", unit="mm", format="A4")
         self.date_label = date_label
         self.font_name = "Arial"
-        # Tổng = 186mm (x=12..198)
         self.col_widths = [38, 86, 34, 28]
 
     def txt(self, s):
@@ -468,7 +431,6 @@ class WanchiDaiLyPDF(FPDF):
         x0 = 12
         total_w = sum(self.col_widths)
 
-        # 1. Logo WANCHI bên trái
         if os.path.exists("logo.png"):
             self.image("logo.png", x=x0, y=6, w=31)
         else:
@@ -477,13 +439,11 @@ class WanchiDaiLyPDF(FPDF):
             self.set_text_color(0, 0, 0)
             self.cell(35, 8, "WANCHI", align="L")
 
-        # 2. Tiêu đề "BẢNG GIÁ ĐẠI LÝ" cỡ lớn 20pt in đậm
         self.set_xy(x0 + 36, 8)
         self.set_font(self.font_name, "B", 19)
         self.set_text_color(0, 0, 0)
         self.cell(100, 10, self.txt("BẢNG GIÁ ĐẠI LÝ"), align="L")
 
-        # 3. Ngày báo giá MÀU ĐỎ góc trên phải (giống mẫu Đại Lý)
         if self.date_label:
             self.set_xy(x0 + total_w - 42, 13)
             self.set_font(self.font_name, "B", 12)
@@ -491,22 +451,18 @@ class WanchiDaiLyPDF(FPDF):
             self.cell(42, 7, self.txt(self.date_label), align="R")
             self.set_text_color(0, 0, 0)
 
-        # 4. Hàng tiêu đề bảng (viền trên/dưới dày xám 165,165,165, không kẻ dọc bên trong)
         y_hdr = 24.0
         h_hdr = 12.0
         self.set_draw_color(165, 165, 165)
 
-        # Viền ngang dày trên & dưới tiêu đề
         self.set_line_width(0.85)
         self.line(x0, y_hdr, x0 + total_w, y_hdr)
         self.line(x0, y_hdr + h_hdr, x0 + total_w, y_hdr + h_hdr)
 
-        # Viền dọc 2 mép ngoài
         self.set_line_width(0.35)
         self.line(x0, y_hdr, x0, y_hdr + h_hdr)
         self.line(x0 + total_w, y_hdr, x0 + total_w, y_hdr + h_hdr)
 
-        # Chữ tiêu đề 4 cột in đậm 12pt
         self.set_font(self.font_name, "B", 11.5)
         self.set_text_color(0, 0, 0)
 
@@ -531,7 +487,7 @@ def generate_daily_pdf(df_print, date_label="23/03/2026"):
     pdf.set_auto_page_break(auto=False)
     pdf.add_page()
 
-    row_h = 14.0  # Đúng 18 sản phẩm / trang giống file Đại Lý mẫu
+    row_h = 14.0
     col_w = pdf.col_widths
     total_w = sum(col_w)
     x0 = 12
@@ -544,34 +500,28 @@ def generate_daily_pdf(df_print, date_label="23/03/2026"):
         pdf.set_draw_color(165, 165, 165)
         pdf.set_line_width(0.3)
 
-        # Viền dọc ngoài trái/phải + đường kẻ ngang đáy dòng (giống mẫu gốc)
         pdf.line(x0, y0, x0, y0 + row_h)
         pdf.line(x0 + total_w, y0, x0 + total_w, y0 + row_h)
         pdf.line(x0, y0 + row_h, x0 + total_w, y0 + row_h)
 
         ma_sp = str(row.get("Mã SP", "") or "").strip()
         dien_giai = str(row.get("Diễn giải", "") or "").strip()
-        # Giá Đại Lý lấy trực tiếp từ Cột Giá gốc (Cột I)
         gia_dl = fmt_vnd_dot(row.get("Giá gốc", 0))
         loc_str = str(row.get("Lốc", "") or "").strip()
 
         pdf.set_text_color(0, 0, 0)
 
-        # Cột 1: Mã SP (Đậm 10pt)
         pdf.set_font(font_name, "B", 10)
         pdf.set_xy(x0 + 2, y0 + 4.2)
         pdf.cell(col_w[0] - 2, 5.5, pdf.txt(ma_sp), align="L")
 
-        # Cột 2: Diễn giải (Đậm 10pt)
         pdf.set_xy(x0 + col_w[0] + 2, y0 + (2.2 if len(dien_giai) > 36 else 4.2))
         pdf.multi_cell(col_w[1] - 4, 4.8, pdf.txt(dien_giai), align="L")
 
-        # Cột 3: Đơn giá Đại Lý (Đậm 10pt, căn giữa, dấu chấm)
         pdf.set_font(font_name, "B", 10)
         pdf.set_xy(x0 + col_w[0] + col_w[1], y0 + 4.2)
         pdf.cell(col_w[2], 5.5, pdf.txt(gia_dl), align="C")
 
-        # Cột 4: Lốc (Thường 10pt, căn giữa)
         pdf.set_font(font_name, "", 10)
         pdf.set_xy(x0 + sum(col_w[:3]), y0 + 4.2)
         pdf.cell(col_w[3], 5.5, pdf.txt(loc_str), align="C")
@@ -616,7 +566,7 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
         k1, k2, k3 = st.columns(3)
         k1.metric("📦 Tổng số sản phẩm", f"{len(df_bg)} mã")
         k2.metric("🖼️ Đã có hình ảnh", f"{so_co_anh} / {len(df_bg)}")
-        k3.metric("⚙️ Giá CTY mặc định", "Giá Đại Lý / 0.95 / 0.6")
+        k3.metric("⚙️ Công thức Giá CTY", "Giá Đại Lý / 0.55")
 
         search_q = st.text_input("🔍 Tìm nhanh theo Mã SP, Diễn giải hoặc Kích thước:", placeholder="VD: KW-CN-200, RON, 18650...")
         df_view = df_bg.copy()
@@ -632,7 +582,7 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
         df_view["Ảnh"] = df_view["HinhAnh_B64"].apply(b64_to_data_uri)
         df_view.insert(0, "Chọn", False)
 
-        st.caption("💡 Cột **Giá Đại Lý** dùng cho file PDF Đại Lý; cột **Giá Công Ty** dùng cho file PDF Công Ty. Sửa trực tiếp trên bảng rồi bấm Lưu.")
+        st.caption("💡 Tất cả các ô trong bảng đều có thể **tự sửa trực tiếp**. Sửa xong bấm **Lưu & Cập nhật Giá Đại Lý** (lưu đúng số vừa nhập) hoặc **Lưu & Tính Giá Công Ty (Giá ĐL / 0.55)**.")
 
         edited_bg = st.data_editor(
             df_view,
@@ -657,40 +607,30 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
 
         is_filtering = bool(search_q.strip())
 
-        c_act1, c_act2, c_act3, c_act4 = st.columns(4)
+        c_act1, c_act2, c_act3 = st.columns(3)
         with c_act1:
-            if st.button("💾 Lưu & Tính Giá CTY (/0.95/0.6)", type="primary", use_container_width=True, disabled=is_filtering):
+            if st.button("💾 Lưu & Cập Nhật Giá Đại Lý", use_container_width=True, disabled=is_filtering):
                 df_save = edited_bg.drop(columns=["Chọn", "Ảnh"]).copy()
-                df_save["Đơn giá"] = df_save.apply(
-                    lambda r: calc_cty_price(r["Giá gốc"], mode="cty_pdf") if float(r["Giá gốc"]) > 0 else round(float(r["Đơn giá"])),
-                    axis=1
-                )
                 save_baogia(df_save)
-                st.success("✅ Đã lưu & cập nhật Giá Công Ty chuẩn mẫu PDF (/0.95/0.6)!")
+                st.success("✅ Đã lưu toàn bộ chỉnh sửa & Giá Đại Lý tự nhập!")
                 time.sleep(0.8)
                 st.rerun()
 
         with c_act2:
-            if st.button("💾 Lưu & Tính Giá CTY (/0.95×2)", use_container_width=True, disabled=is_filtering):
+            if st.button("💾 Lưu & Tính Giá Công Ty (Giá ĐL / 0.55)", type="primary", use_container_width=True, disabled=is_filtering):
                 df_save = edited_bg.drop(columns=["Chọn", "Ảnh"]).copy()
                 df_save["Đơn giá"] = df_save.apply(
-                    lambda r: calc_cty_price(r["Giá gốc"], mode="excel_x2") if float(r["Giá gốc"]) > 0 else round(float(r["Đơn giá"])),
+                    lambda r: calc_cty_price(r["Giá gốc"]) if float(r["Giá gốc"]) > 0 else round(float(r["Đơn giá"])),
                     axis=1
                 )
+                df_save["Hệ số chia"] = 0.55
+                df_save["Hệ số nhân"] = 1.0
                 save_baogia(df_save)
-                st.success("✅ Đã lưu & cập nhật Giá Công Ty theo công thức (/0.95×2)!")
+                st.success("✅ Đã lưu & tự động tính lại Giá Công Ty = Giá Đại Lý / 0.55!")
                 time.sleep(0.8)
                 st.rerun()
 
         with c_act3:
-            if st.button("💾 Lưu (Giữ Nguyên Giá Gõ Tay)", use_container_width=True, disabled=is_filtering):
-                df_save = edited_bg.drop(columns=["Chọn", "Ảnh"]).copy()
-                save_baogia(df_save)
-                st.success("✅ Đã lưu toàn bộ chỉnh sửa!")
-                time.sleep(0.8)
-                st.rerun()
-
-        with c_act4:
             if st.button("🗑️ Xóa Dòng Đã Chọn", use_container_width=True):
                 if not edited_bg["Chọn"].any():
                     st.warning("⚠️ Hãy tick vào cột 'Chọn' ở dòng bạn muốn xóa.")
@@ -731,7 +671,6 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
             else:
                 col_cty, col_dl = st.columns(2, gap="medium")
 
-                # --- CỘT TRÁI: MẪU BÁO GIÁ CÔNG TY ---
                 with col_cty:
                     with st.container(border=True):
                         st.markdown("#### 🏢 1. Mẫu Bảng Báo Giá CÔNG TY")
@@ -748,7 +687,6 @@ if st.session_state["bg_nav"] == nav_tabs[0]:
                             use_container_width=True
                         )
 
-                # --- CỘT PHẢI: MẪU BÁO GIÁ ĐẠI LÝ ---
                 with col_dl:
                     with st.container(border=True):
                         st.markdown("#### 🏪 2. Mẫu Bảng Giá ĐẠI LÝ")
@@ -787,20 +725,14 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
             new_loc = r2c2.text_input("Quy cách Lốc", placeholder="VD: 1 cái, 50 cái, 100 cái...")
 
             r3c1, r3c2 = st.columns(2)
-            new_gia_dl = r3c1.number_input("Giá Đại Lý (VNĐ)", min_value=0, step=100, value=0)
-            ct_mode = r3c2.selectbox(
-                "Công thức tính Giá Công Ty:",
-                ["Chuẩn PDF CTY (Giá ĐL / 0.95 / 0.6)", "Chuẩn Excel cũ ((Giá ĐL / 0.95) × 2)"]
-            )
-            mode_key = "cty_pdf" if "0.6" in ct_mode else "excel_x2"
-            auto_cty = calc_cty_price(new_gia_dl, mode=mode_key)
-
-            override_cty = st.number_input("Ghi đè Giá Công Ty (để 0 = tự tính theo công thức)", min_value=0, step=500, value=0)
-            final_cty = override_cty if override_cty > 0 else auto_cty
+            new_gia_dl = r3c1.number_input("Giá Đại Lý (tự nhập - VNĐ)", min_value=0, step=100, value=0)
+            auto_cty = calc_cty_price(new_gia_dl)
+            custom_cty = r3c2.number_input("Giá Công Ty (để 0 = tự tính Giá ĐL / 0.55)", min_value=0, step=500, value=0)
+            final_cty = custom_cty if custom_cty > 0 else auto_cty
 
             st.markdown(
                 f"<div class='price-preview'>🏪 Giá Đại Lý: <b>{fmt_vnd_dot(new_gia_dl)} đ</b> &nbsp;|&nbsp; "
-                f"🏢 Giá Công Ty: <b style='color:#1565c0; font-size:1.1rem;'>{fmt_vnd_dot(final_cty)} đ</b></div>",
+                f"🏢 Giá Công Ty (/ 0.55): <b style='color:#1565c0; font-size:1.1rem;'>{fmt_vnd_dot(final_cty)} đ</b></div>",
                 unsafe_allow_html=True
             )
 
@@ -821,8 +753,8 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
                         "Kích thước": new_kt.strip(),
                         "Lốc": new_loc.strip(),
                         "Giá gốc": float(new_gia_dl),
-                        "Hệ số chia": 0.57 if mode_key == "cty_pdf" else 0.95,
-                        "Hệ số nhân": 1.0 if mode_key == "cty_pdf" else 2.0,
+                        "Hệ số chia": 0.55,
+                        "Hệ số nhân": 1.0,
                         "Đơn giá": float(final_cty),
                         "HinhAnh_B64": b64_str
                     }])
@@ -863,19 +795,12 @@ elif st.session_state["bg_nav"] == nav_tabs[1]:
 elif st.session_state["bg_nav"] == nav_tabs[2]:
     with st.container(border=True):
         st.subheader("📥 Nạp Dữ Liệu & Hình Ảnh Từ File Excel Bảng Báo Giá")
-        st.write("Tải lên file **`CTY - Bang Bao Gia WANCHI 230326 ( có công thức ).xlsx`** để lấy toàn bộ sản phẩm, Giá Đại Lý (Cột I) và hình ảnh nhúng.")
-
-        import_price_mode = st.radio(
-            "Chọn công thức tính Giá Công Ty khi nạp:",
-            ["Chuẩn PDF CTY (Giá Đại Lý / 0.95 / 0.6)", "Chuẩn Excel cũ ((Giá Đại Lý / 0.95) × 2)"],
-            horizontal=True
-        )
-        p_mode = "cty_pdf" if "0.6" in import_price_mode else "excel_x2"
+        st.write("Tải lên file **`CTY - Bang Bao Gia WANCHI 230326 ( có công thức ).xlsx`** — hệ thống sẽ tự lấy Giá Đại Lý (Cột I), tính Giá Công Ty (`= Giá Đại Lý / 0.55`) và trích xuất hình ảnh nhúng.")
 
         up_excel = st.file_uploader("Chọn file Excel (.xlsx):", type=["xlsx"])
         if up_excel is not None:
             with st.spinner("Đang đọc dữ liệu và trích xuất hình ảnh từ Excel..."):
-                df_parsed = parse_excel_baogia(up_excel, sheet_name="Page 1", price_mode=p_mode)
+                df_parsed = parse_excel_baogia(up_excel, sheet_name="Page 1")
 
             if df_parsed.empty:
                 st.error("⚠️ Không tìm thấy dữ liệu sản phẩm trong file Excel này.")
@@ -892,7 +817,7 @@ elif st.session_state["bg_nav"] == nav_tabs[2]:
                     column_config={
                         "Ảnh": st.column_config.ImageColumn("Hình ảnh", width="small"),
                         "Giá gốc": st.column_config.NumberColumn("Giá Đại Lý", format="%,.0f"),
-                        "Đơn giá": st.column_config.NumberColumn("Giá Công Ty", format="%,.0f"),
+                        "Đơn giá": st.column_config.NumberColumn("Giá Công Ty (/0.55)", format="%,.0f"),
                     }
                 )
 
